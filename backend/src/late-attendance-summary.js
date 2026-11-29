@@ -186,17 +186,17 @@ export async function renderIncrementSummary(data) {
 }
 
 export async function renderOtSummary(data) {
-  const widths=[35,100,260,140,140],tableWidth=widths.reduce((sum,n)=>sum+n,0);
+  const widths=[35,100,200,95,105,105,100],tableWidth=widths.reduce((sum,n)=>sum+n,0);
   const cells=data.reports.map((row,index)=>[index+1,row.employee_id,row.name,
-    hhmm(row.approved_minutes),row.ot_amount==null?'Not set':Number(row.ot_amount).toFixed(2)]);
+    hhmm(row.eligible_minutes),hhmm(row.pending_minutes),hhmm(row.approved_minutes),row.ot_amount==null?'Not set':Number(row.ot_amount).toFixed(2)]);
   const heights=measureRows(cells,widths,9,12,27);
   const {doc,done}=onePage(tableWidth+48,100+heights.reduce((sum,n)=>sum+n,0)+65);
   const text=(value,x,y,width,bold=false,size=9)=>doc.font(bold?'Bold':'Body').fontSize(size).fillColor('#102943').text(String(value),x,y,{width});
   drawReportLogo(doc,24,12,{width:260,height:33});
-  text(`Approved OT Report - ${reportMonthLabel(data)}`,24+tableWidth*.45,23,tableWidth*.55,true,12);
+  text(`Monthly OT Eligibility - ${reportMonthLabel(data)}`,24+tableWidth*.45,23,tableWidth*.55,true,12);
   text(`${data.branchLabel} · ${data.reports.length} employees`,24,50,tableWidth,false,10);
   let left=24;
-  ['No.','Employee ID','Employee Name','Total Approved OT (HH:MM)','OT Amount RM'].forEach((label,index)=>{
+  ['No.','Employee ID','Employee Name','Eligible (HH:MM)','Pending (HH:MM)','Approved (HH:MM)','OT Amount RM'].forEach((label,index)=>{
     doc.rect(left,73,widths[index],28).fill(navy);
     doc.font('Bold').fontSize(8).fillColor('white').text(label,left+5,80,{width:widths[index]-10});left+=widths[index];
   });
@@ -204,7 +204,7 @@ export async function renderOtSummary(data) {
   cells.forEach((row,index)=>{let x=24;row.forEach((value,column)=>{
     doc.rect(x,y,widths[column],heights[index]).fillAndStroke('#FFFFFF','#B8C8D8');text(value,x+5,y+7,widths[column]-10);x+=widths[column];
   });y+=heights[index];});
-  if(!cells.length)text('No approved overtime for this selection.',24,y+12,tableWidth);
+  if(!cells.length)text('No employees exceeded 234 net work hours for this selection.',24,y+12,tableWidth);
   else text(`TOTAL: ${hhmm(data.reports.reduce((sum,row)=>sum+row.approved_minutes,0))} hours · RM ${data.reports.some(row=>row.ot_amount==null)?'Not set':data.reports.reduce((sum,row)=>sum+row.ot_amount,0).toFixed(2)}`,24,y+12,tableWidth,true,10);
   finishOnePage(doc);return done;
 }

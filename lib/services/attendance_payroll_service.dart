@@ -1,4 +1,3 @@
-import 'attendance_working_rules.dart';
 import '../screens/supabase_service.dart';
 import 'payroll_calculation_service.dart';
 import 'payroll_edit_update.dart';
@@ -27,7 +26,7 @@ import 'app_service.dart';
 ///    Otherwise EIS uses the supplied EIS schedule.
 /// 8. Overtime is summed from submitted attendance where ot_authorized is
 ///    "true", "1", "yes", or a boolean true.
-/// 9. Approved OT is calculated above the assigned roster's daily net target.
+/// 9. Approved OT is payable only above 234 actual net work hours per month.
 ///    When no roster exists, the employee salary-rule target is used.
 /// 10. bonus, commission, other_earnings remain 0.
 /// 11. Existing statutory values are overwritten when overwriteExisting=true.
@@ -372,9 +371,7 @@ class AttendancePayrollService {
         '${_text(employee['address'])} ${_text(salaryDefault['address'])}'
             .toUpperCase();
     final isForeign = foreign.contains('FRN') || foreign.contains('FOREIGN');
-    final target = _requiredWorkMinutes(
-        epfCategory: _normalizeCategory(salaryDefault['epf_category']),
-        eisApplicable: _isApplicable(salaryDefault['eis_applicable']));
+    final target = _requiredWorkMinutes;
     final id = _normalizeId(employee['employee_id']);
     final branch = _text(employee['branch_id'] ?? employee['branch']).trim();
     final rosters = <int, Map<String, dynamic>>{
@@ -387,7 +384,7 @@ class AttendancePayrollService {
       final roster = rosters[date == null ? 0 : ((date.day - 1) ~/ 7) + 1];
       return sum +
           _shortageMinutesForRow(row, roster,
-              _rosterRequiredMinutes(roster) ?? target, isForeign, id);
+              target, isForeign, id);
     });
   }
 
@@ -395,6 +392,10 @@ class AttendancePayrollService {
       Map<String, dynamic>? roster, int target, bool foreign, String id) {
     final status = _text(row['status']).trim().toUpperCase();
     final work = _attendanceNetMinutes(row, isForeignEmployee: foreign);
+    final recordedBreak = _intNumber(row['break_minutes']);
+    final gross = _attendanceWorkMinutes(row);
+    final excessBreak = (gross > 0 || _intNumber(row['net_working_minutes']) > 0)
+        && recordedBreak > 60 ? recordedBreak - 60 : 0;
     if (!PayrollCalculationService.shouldApplyShortageDeduction(
         isUnpaid: _toBool(row['is_unpaid']) ||
             PayrollCalculationService.isUnpaidAttendanceStatus(status),
@@ -403,9 +404,9 @@ class AttendancePayrollService {
                 .contains(status),
         worked: work > 0,
         isForeignEmployee: foreign,
-        employeeId: id)) return 0;
+        employeeId: id)) return excessBreak;
     final shortage = target - work - _checkoutGraceMinutes(row, roster);
-    return shortage > 0 ? shortage : 0;
+    return shortage > excessBreak ? shortage : excessBreak;
   }
 
   static Future<PayrollGenerationItem> _generateEmployeePayroll({
@@ -541,11 +542,7 @@ class AttendancePayrollService {
     // could receive Admin OT approval, PH or UNPAID without is_submitted being
     // persisted correctly.
     //
-    // Working-hour rules:
-    //   epf_category = normal1 -> 7h30 net target (450 minutes)
-    //   eis_applicable = false -> 10h30 net target (630 minutes),
-    //                              and no overtime is paid.
-    //   otherwise -> 7h30 net target (450 minutes).
+    // RK Success uses 9 net hours per day and 234 hours per payroll month.
     //
     // Public holiday and unpaid days are explicit attendance flags.
     // ------------------------------------------------------------------------
@@ -578,10 +575,7 @@ class AttendancePayrollService {
       for (final row in rosterRows) _intNumber(row['week_number']): row,
     };
 
-    final requiredWorkMinutes = _requiredWorkMinutes(
-      epfCategory: epfCategory,
-      eisApplicable: eisApplicable,
-    );
+    final requiredWorkMinutes = _requiredWorkMinutes;
 
     final requiredWorkHours = requiredWorkMinutes / 60.0;
     final overtimeEligible =
@@ -591,26 +585,18 @@ class AttendancePayrollService {
       month: month,
       isForeignEmployee: isForeignEmployee,
     );
-    final shortageDailySalary = PayrollCalculationService.shortageDailyRate(
-      basicSalary: basicSalary,
-      isForeignEmployee: isForeignEmployee,
-    );
+    final shortageDailySalary = basicSalary / 26;
     double totalShortageMinutes = 0.0;
     double totalLateDeduction = 0.0;
-    double totalOvertimeHours = 0.0;
-    double totalOvertimeAmount = 0.0;
+    double excessBreakDeduction = 0.0;
+    var actualMonthlyMinutes = 0;
+    var approvedMonthlyMinutes = 0;
     double cutiUmum = 0.0;
     int unpaidDays = 0;
     int publicHolidayWorkedDays = 0;
     int publicHolidayOffDays = 0;
     int publicHolidaySpecialDays = 0;
     int publicHolidayReplacementDays = 0;
-    int approvedOtDays = 0;
-    int foreignWorkedOffDays = 0;
-    final foreignTakenOffDates = <int>{};
-    final foreignWorkedOffDates = <int>{};
-    final foreignRecordedDates = <int>{};
-
     for (final row in attendance) {
       final workMinutes =
           _attendanceNetMinutes(row, isForeignEmployee: isForeignEmployee);
@@ -619,7 +605,7 @@ class AttendancePayrollService {
           attendanceDate == null ? 0 : ((attendanceDate.day - 1) ~/ 7) + 1;
       final roster = rosterByWeek[weekNumber];
       final dailyRequiredMinutes =
-          _rosterRequiredMinutes(roster) ?? requiredWorkMinutes;
+          requiredWorkMinutes;
       final dailyRequiredHours = dailyRequiredMinutes / 60.0;
       final dailyShortageRate = dailyRequiredHours > 0
           ? shortageDailySalary / dailyRequiredHours
@@ -632,24 +618,12 @@ class AttendancePayrollService {
               .contains(attendanceStatus);
       final worked = workMinutes > 0;
 
-      if (isForeignEmployee &&
-          attendanceDate != null &&
-          attendanceDate.year == month.year &&
-          attendanceDate.month == month.month) {
-        if (worked ||
-            isUnpaid ||
-            isPublicHoliday ||
-            const {'OFF', 'MC', 'MEDICAL LEAVE', 'PL', 'AL', 'EL'}
-                .contains(attendanceStatus)) {
-          foreignRecordedDates.add(attendanceDate.day);
-        }
-        if (attendanceStatus == 'OFF') {
-          if (worked) {
-            foreignWorkedOffDates.add(attendanceDate.day);
-          } else {
-            foreignTakenOffDates.add(attendanceDate.day);
-          }
-        }
+      if (!isUnpaid &&
+          !const {'MC', 'MEDICAL LEAVE', 'PL', 'AL', 'EL', 'ABSENT'}.contains(attendanceStatus)) {
+        actualMonthlyMinutes += workMinutes;
+        approvedMonthlyMinutes += _intNumber(row['approved_ot_minutes'])
+            .clamp(0, workMinutes)
+            .toInt();
       }
 
       // --------------------------------------------------------------
@@ -693,62 +667,35 @@ class AttendancePayrollService {
           row, roster, dailyRequiredMinutes, isForeignEmployee, employeeId);
       if (shortage > 0) {
         totalShortageMinutes += shortage;
-        totalLateDeduction += (shortage / 60.0) * dailyShortageRate;
+        final excessBreak = (_intNumber(row['break_minutes']) - 60)
+            .clamp(0, shortage).toInt();
+        excessBreakDeduction += excessBreak / 60 * dailyShortageRate;
+        totalLateDeduction += (shortage - excessBreak) / 60 * dailyShortageRate;
       }
 
-      // --------------------------------------------------------------
-      // OVERTIME
-      // --------------------------------------------------------------
-      // OT is only paid when Admin authorized it.
-      // A non-null approved_ot_minutes value is itself an Admin approval.
-      // This also supports legacy rows where ot_authorized was not persisted.
-      if (overtimeEligible &&
-          (_isOtAuthorized(row['ot_authorized']) ||
-              row['approved_ot_minutes'] != null)) {
-        final otHours = _attendanceOvertimeHours(row, dailyRequiredMinutes);
-        if (otHours > 0) {
-          final rateHours =
-              dailyRequiredHours > 0 ? dailyRequiredHours : requiredWorkHours;
-          final dailyOtRate =
-              rateHours > 0 ? basicSalary / 26.0 / rateHours : 0.0;
-          final dailyOtAmount = otHours * dailyOtRate;
-          if (PayrollCalculationService.isPayableOvertimeAmount(
-            dailyOtAmount,
-          )) {
-            approvedOtDays++;
-            totalOvertimeHours += otHours;
-            totalOvertimeAmount += dailyOtAmount;
-          }
-        }
-      }
     }
 
-    // Every local employee's normal-day net-working shortfall is deductible.
-    // Foreign employees are deducted only for explicit UNPAID days.
+    // Charge excess breaks once, including amounts below the late waiver.
     totalLateDeduction =
-        PayrollCalculationService.payableLateDeduction(totalLateDeduction);
+        PayrollCalculationService.roundPayrollAmount(
+          PayrollCalculationService.payableLateDeduction(totalLateDeduction) +
+              excessBreakDeduction,
+        );
 
     final unpaidDeduction = _roundMoney(
       unpaidDailySalary * unpaidDays,
     );
 
-    foreignWorkedOffDays = foreignWorkedOffDates.length;
-    final lastDay = DateTime.utc(month.year, month.month + 1, 0);
-    final malaysiaNow = DateTime.now().toUtc().add(const Duration(hours: 8));
-    final malaysiaDay =
-        DateTime.utc(malaysiaNow.year, malaysiaNow.month, malaysiaNow.day);
-    final foreignRestDayOtDays = isForeignEmployee && overtimeEligible
-        ? PayrollCalculationService.foreignRestDayOtDays(
-            offDaysTaken: foreignTakenOffDates.length,
-            workedOffDays: foreignWorkedOffDays,
-            completeMonth: foreignRecordedDates.length == lastDay.day &&
-                !lastDay.isAfter(malaysiaDay))
+    const monthlyTargetMinutes = 26 * 9 * 60;
+    final eligibleOtMinutes = (actualMonthlyMinutes - monthlyTargetMinutes)
+        .clamp(0, actualMonthlyMinutes)
+        .toInt();
+    final paidOtMinutes = overtimeEligible
+        ? approvedMonthlyMinutes.clamp(0, eligibleOtMinutes).toInt()
         : 0;
-    if (foreignRestDayOtDays > 0) {
-      totalOvertimeAmount += (basicSalary / 28.0) * foreignRestDayOtDays;
-    }
+    final totalOvertimeHours = paidOtMinutes / 60;
     final overtimeAmount = PayrollCalculationService.roundPayrollAmount(
-      totalOvertimeAmount,
+      totalOvertimeHours * basicSalary / (26 * 9),
     );
 
     cutiUmum = PayrollCalculationService.roundPayrollAmount(cutiUmum);
@@ -930,11 +877,13 @@ class AttendancePayrollService {
                   'SOCSO employer: ${socso.employer.toStringAsFixed(2)}. '
                   'EIS employee: ${eis.employee.toStringAsFixed(2)}. '
                   'EIS employer: ${eis.employer.toStringAsFixed(2)}. '
+                  'Monthly net work hours: ${(actualMonthlyMinutes / 60).toStringAsFixed(2)}. '
+                  'Eligible OT hours: ${(eligibleOtMinutes / 60).toStringAsFixed(2)}. '
                   'Approved OT hours: ${totalOvertimeHours.toStringAsFixed(2)}. '
-                  'Approved OT days: $approvedOtDays. '
-                  'Foreign worked OFF days: $foreignWorkedOffDays. '
-                  'Foreign OFF days taken: ${foreignTakenOffDates.length}. '
-                  'Foreign rest-day OT paid days: $foreignRestDayOtDays. '
+
+
+
+
                   'OT amount: ${overtimeAmount.toStringAsFixed(2)}. '
                   'Public holidays worked: $publicHolidayWorkedDays. '
                   'Public holiday off days: $publicHolidayOffDays. '
@@ -1165,7 +1114,7 @@ class AttendancePayrollService {
       final response = await SupabaseService.database
           .from('attendance')
           .select(
-            'employee_id,attendance_date,work_minutes,break_minutes,'
+            'employee_id,attendance_date,work_minutes,work_duration,break_minutes,'
             'net_working_minutes,net_working_duration,overtime_minutes,'
             'overtime_duration,approved_ot_minutes,ot_authorized,is_submitted,'
             'is_public_holiday,is_unpaid,status',
@@ -1208,7 +1157,7 @@ class AttendancePayrollService {
     final response = await SupabaseService.database
         .from('attendance')
         .select(
-          'employee_id,attendance_date,work_minutes,break_minutes,'
+          'employee_id,attendance_date,work_minutes,work_duration,break_minutes,'
           'net_working_minutes,net_working_duration,overtime_minutes,'
           'overtime_duration,approved_ot_minutes,ot_authorized,is_submitted,'
           'is_public_holiday,is_unpaid,status',
@@ -1364,21 +1313,7 @@ class AttendancePayrollService {
     return value?.toString() ?? '';
   }
 
-  static int _requiredWorkMinutes({
-    required String epfCategory,
-    required bool eisApplicable,
-  }) {
-    // normal1 takes priority over the EIS setting.
-    if (epfCategory == 'normal1') {
-      return 450; // 7h30
-    }
-
-    if (!eisApplicable) {
-      return 630; // 10h30
-    }
-
-    return 450; // 7h30
-  }
+  static const _requiredWorkMinutes = 9 * 60;
 
   static int _attendanceWorkMinutes(Map<String, dynamic> row) {
     final value = row['work_minutes'];
@@ -1391,44 +1326,14 @@ class AttendancePayrollService {
     return _durationToMinutes(row['work_duration']);
   }
 
-  static double _attendanceOvertimeHours(
-    Map<String, dynamic> row,
-    int requiredMinutes,
-  ) {
-    // The approved request is the only source of payable overtime. Never
-    // derive OT from long attendance hours or legacy overtime totals.
-    if (row['approved_ot_minutes'] == null) return 0.0;
-    final approvedMinutes = PayrollCalculationService.eligibleOvertimeMinutes(
-      _intNumber(row['approved_ot_minutes']),
-    );
-    return approvedMinutes > 0 ? approvedMinutes / 60.0 : 0.0;
-  }
-
   static int _attendanceNetMinutes(Map<String, dynamic> row,
       {bool isForeignEmployee = false}) {
     final savedNet = _intNumber(row['net_working_minutes']);
     final actualBreaks = _intNumber(row['break_minutes']);
     var gross = _attendanceWorkMinutes(row);
     if (gross <= 0 && savedNet > 0) gross = savedNet + actualBreaks;
-    final breaks = AttendanceWorkingRules.breakMinutes(
-      isForeignEmployee: isForeignEmployee,
-      workMinutes: gross,
-      actualMinutes: actualBreaks,
-      status: _text(row['status']),
-    );
-    if (breaks == actualBreaks && savedNet > 0) return savedNet;
+    final breaks = actualBreaks < 60 ? 60 : actualBreaks;
     return (gross - breaks).clamp(0, 24 * 60).toInt();
-  }
-
-  static int? _rosterRequiredMinutes(Map<String, dynamic>? roster) {
-    if (roster == null) return null;
-    final start = _clockMinutes(roster['shift_start']);
-    final end = _clockMinutes(roster['shift_end']);
-    if (start == null || end == null) return null;
-    var gross = end - start;
-    if (gross <= 0) gross += 24 * 60;
-    final required = gross - _intNumber(roster['break_minutes']);
-    return required > 0 ? required : null;
   }
 
   static int _checkoutGraceMinutes(
@@ -1512,16 +1417,6 @@ class AttendancePayrollService {
 
     final text = _text(value).trim().toLowerCase();
     return text == 'true' || text == '1' || text == 'yes' || text == 'y';
-  }
-
-  static bool _isOtAuthorized(dynamic value) {
-    if (value is bool) {
-      return value;
-    }
-
-    final text = _text(value).trim().toLowerCase();
-
-    return text == 'true' || text == '1' || text == 'yes';
   }
 
   static String _normalizeCategory(dynamic value) {
