@@ -23,7 +23,7 @@ export function buildApprovedOtReport(rows,{year,month,branchId='',staffScope=''
       const net=((end-start+1440)%1440||1440)-breakMinutes;if(net>0)target=net;
     }
     if(!Number.isFinite(basic)||basic<0)current.amount_known=false;
-    else {const amount=(minutes/60)*(basic/26/(target/60))*1.5;if(amount>5)current.raw_amount+=amount;}
+    else {const amount=(minutes/60)*(basic/26/(target/60));if(amount>5)current.raw_amount+=amount;}
     employees.set(id,current);
   }
   return [...employees.values()].map(({raw_amount,amount_known,...row})=>({...row,

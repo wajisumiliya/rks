@@ -710,7 +710,7 @@ class AttendancePayrollService {
           final rateHours =
               dailyRequiredHours > 0 ? dailyRequiredHours : requiredWorkHours;
           final dailyOtRate =
-              rateHours > 0 ? (basicSalary / 26.0 / rateHours) * 1.5 : 0.0;
+              rateHours > 0 ? basicSalary / 26.0 / rateHours : 0.0;
           final dailyOtAmount = otHours * dailyOtRate;
           if (PayrollCalculationService.isPayableOvertimeAmount(
             dailyOtAmount,
