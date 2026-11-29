@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/app_service.dart';
@@ -6,6 +8,8 @@ import 'admin_dashboard.dart';
 import 'branch_dashboard.dart';
 import 'employee_portal.dart';
 import 'request_admin_dashboard.dart';
+
+enum _LoginDesign { morning, afternoon, night }
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, this.showThemePreview = false});
@@ -25,6 +29,16 @@ class _LoginScreenState extends State<LoginScreen>
   bool obscurePassword = true;
   bool loading = false;
   bool _lightsOn = false;
+  Timer? _designTimer;
+  _LoginDesign _design = _designAt(DateTime.now());
+
+  static _LoginDesign _designAt(DateTime instant) {
+    final hour = instant.toUtc().add(const Duration(hours: 8)).hour;
+    if (hour >= 6 && hour < 12) return _LoginDesign.morning;
+    if (hour >= 12 && hour < 18) return _LoginDesign.afternoon;
+    return _LoginDesign.night;
+  }
+
   late final _towerLighting = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 4),
@@ -47,6 +61,12 @@ class _LoginScreenState extends State<LoginScreen>
   @override
   void initState() {
     super.initState();
+    _designTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      final design = _designAt(DateTime.now());
+      if (mounted && design != _design && !loading) {
+        setState(() => _design = design);
+      }
+    });
     _restoreSession();
   }
 
@@ -68,6 +88,7 @@ class _LoginScreenState extends State<LoginScreen>
 
   @override
   void dispose() {
+    _designTimer?.cancel();
     _towerLighting.dispose();
     usernameController.dispose();
     passwordController.dispose();
@@ -650,7 +671,7 @@ class _LoginScreenState extends State<LoginScreen>
   @override
   Widget build(BuildContext context) {
     const navy = Color(0xFF12243C);
-    const blue = Color(0xFF2459C4);
+    const red = Color(0xFFA3142B);
     const muted = Color(0xFF526279);
     final wide = MediaQuery.sizeOf(context).width >= 900;
 
@@ -659,12 +680,18 @@ class _LoginScreenState extends State<LoginScreen>
       body: Stack(
         fit: StackFit.expand,
         children: [
-          Image.asset(
-            'assets/payroll_login_background.jpg',
-            fit: BoxFit.cover,
-            alignment: Alignment.centerRight,
-            excludeFromSemantics: true,
-          ),
+          if (_design == _LoginDesign.morning)
+            const CustomPaint(painter: _SignatureBackdrop())
+          else
+            Image.asset(
+              _design == _LoginDesign.afternoon
+                  ? 'assets/payroll_login_daylight.jpg'
+                  : 'assets/payroll_login_background.jpg',
+              fit: BoxFit.cover,
+              alignment: Alignment.centerRight,
+              excludeFromSemantics: true,
+            ),
+          if (_design == _LoginDesign.night)
           IgnorePointer(
             child: TweenAnimationBuilder<double>(
               tween: Tween<double>(begin: 0, end: _lightsOn ? 1 : 0),
@@ -681,6 +708,19 @@ class _LoginScreenState extends State<LoginScreen>
               ),
             ),
           ),
+          if (wide && _design == _LoginDesign.morning)
+            const Align(
+              alignment: Alignment(-.65, -.04),
+              child: Text(
+                'RK Success\nPayroll',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 55,
+                  fontWeight: FontWeight.w700,
+                  height: 1.04,
+                ),
+              ),
+            ),
           if (wide)
             Positioned(
               top: 24,
@@ -801,7 +841,7 @@ class _LoginScreenState extends State<LoginScreen>
                               FilledButton(
                                 onPressed: loading ? null : _login,
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: blue,
+                                  backgroundColor: red,
                                   minimumSize: const Size.fromHeight(50),
                                 ),
                                 child: loading
@@ -882,4 +922,45 @@ class _OfficeLighting extends CustomPainter {
 
   @override
   bool shouldRepaint(_OfficeLighting oldDelegate) => light != oldDelegate.light || processing != oldDelegate.processing;
+}
+
+class _SignatureBackdrop extends CustomPainter {
+  const _SignatureBackdrop();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF142F53), Color(0xFF081529)],
+        ).createShader(bounds),
+    );
+    final wire = Paint()
+      ..color = const Color(0x557DA1CB)
+      ..strokeWidth = 1;
+    final w = size.width, h = size.height;
+    final ridge = Offset(w * .06, h * .32);
+    for (var i = 0; i < 10; i++) {
+      final x = w * (.06 + i * .038);
+      final y = ridge.dy + (x - ridge.dx) * .92;
+      canvas.drawLine(Offset(x, y), Offset(x, h), wire);
+    }
+    for (var i = 0; i < 8; i++) {
+      final y = h * (.32 + i * .09);
+      canvas.drawLine(Offset(0, y + h * .10), Offset(ridge.dx, y), wire);
+      canvas.drawLine(Offset(ridge.dx, y), Offset(w * .42, y + w * .33), wire);
+    }
+    canvas.drawLine(
+      Offset(w * .34, h * .28),
+      Offset(w * .57, 0),
+      Paint()..color = const Color(0xFFC0243A)..strokeWidth = 2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SignatureBackdrop oldDelegate) => false;
 }
