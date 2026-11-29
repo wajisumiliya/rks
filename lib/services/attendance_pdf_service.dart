@@ -233,14 +233,7 @@ class AttendancePdfService {
     final unpaidMismatch = calculatedUnpaid != null &&
         sheet.unpaidDeductionAmount != null &&
         (calculatedUnpaid - sheet.unpaidDeductionAmount!).abs() >= 0.005;
-    final offDays =
-        days.where((day) => day.status.trim().toUpperCase() == 'OFF').length;
-    final assignedTotal = AttendanceWorkingRules.monthlyTarget(
-      employeeId: employeeId,
-      month: month,
-      offDays: offDays,
-      isForeignEmployee: isForeignEmployee,
-    );
+    const assignedTotal = 26 * 9 * 60;
 
     document.addPage(
       pw.Page(
@@ -259,7 +252,7 @@ class AttendancePdfService {
               pw.SizedBox(height: 8),
               pw.Row(
                 children: [
-                  _summary('ASSIGNED HOURS', 'Monthly target', assignedTotal,
+                  _summary('ASSIGNED HOURS', '26 days × 9 hours', assignedTotal,
                       PdfColors.black),
                   pw.SizedBox(width: 5),
                   _summary(
