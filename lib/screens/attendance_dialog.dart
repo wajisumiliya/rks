@@ -343,6 +343,9 @@ class _AttendanceDialogState extends State<AttendanceDialog> {
           c.approvedOtHours.clear();
         }
       }
+      for (var day = 1; day <= daysInMonth; day++) {
+        _fillRosterWorkTimes(day);
+      }
     } catch (e) {
       loadError = e.toString();
     }
@@ -925,9 +928,23 @@ class _AttendanceDialogState extends State<AttendanceDialog> {
                         if (rows.isNotEmpty) {
                           await AppService.instance.saveNeonDailyRosters(rows);
                           for (final row in rows) {
-                            _dailyRoster[
-                                DateTime.parse(row['roster_date'] as String)
-                                    .day] = row;
+                            final day = DateTime.parse(
+                                row['roster_date'] as String).day;
+                            final previous = _workTimeRoster(day);
+                            _dailyRoster[day] = row;
+                            if (!editingSubmitted) {
+                              final attendance = controllers[day - 1];
+                              if (row['assignment_type'] != 'SHIFT' &&
+                                  previous != null &&
+                                  attendance.workingIn.text ==
+                                      _shortRosterTime(previous['shift_start']) &&
+                                  attendance.workingOut.text ==
+                                      _shortRosterTime(previous['shift_end'])) {
+                                attendance.workingIn.clear();
+                                attendance.workingOut.clear();
+                              }
+                              _fillRosterWorkTimes(day, replace: true);
+                            }
                           }
                         }
                         if (dialogContext.mounted) {
@@ -959,6 +976,33 @@ class _AttendanceDialogState extends State<AttendanceDialog> {
     );
     if (mounted) setState(() {});
     return result == true;
+  }
+
+  Map<String, dynamic>? _workTimeRoster(int day) {
+    final daily = _dailyRoster[day];
+    if (daily != null) {
+      return daily['assignment_type'] == 'SHIFT' ? daily : null;
+    }
+    return _weeklyRoster[((day - 1) ~/ 7) + 1];
+  }
+
+  void _fillRosterWorkTimes(int day, {bool replace = false}) {
+    if (!_canEditDay(day) || _submittedDays.contains(day)) return;
+    final now = DateTime.now().toUtc().add(const Duration(hours: 8));
+    final today = DateTime.utc(now.year, now.month, now.day);
+    final date = DateTime.utc(widget.month.year, widget.month.month, day);
+    if (date.isAfter(today)) return;
+    final attendance = controllers[day - 1];
+    if (_isNonWorkingDay(day, attendance)) return;
+    final roster = _workTimeRoster(day);
+    final start = _shortRosterTime(roster?['shift_start']);
+    final end = _shortRosterTime(roster?['shift_end']);
+    if (_clockMinutes(start) == null || _clockMinutes(end) == null) return;
+    if (!replace &&
+        (!_isTimePlaceholder(attendance.workingIn.text) ||
+            !_isTimePlaceholder(attendance.workingOut.text))) return;
+    attendance.workingIn.text = start;
+    attendance.workingOut.text = end;
   }
 
   String _shortRosterTime(dynamic value) {
@@ -1819,12 +1863,7 @@ class _AttendanceDialogState extends State<AttendanceDialog> {
     final actual = calculateMinutes(c.morningIn.text, c.morningOut.text) +
         calculateMinutes(c.afternoonIn.text, c.afternoonOut.text) +
         calculateMinutes(c.overtimeIn.text, c.overtimeOut.text);
-    return AttendanceWorkingRules.breakMinutes(
-      isForeignEmployee: _isForeignEmployee,
-      workMinutes: calculateWorkMinutes(c),
-      actualMinutes: actual,
-      status: c.status,
-    );
+    return calculateWorkMinutes(c) > 0 && actual < 60 ? 60 : actual;
   }
 
   int _calculateDailyOtMinutes({
@@ -2431,12 +2470,7 @@ class _AttendanceDialogState extends State<AttendanceDialog> {
       c.overtimeOut.text,
     );
 
-    final breakTotal = AttendanceWorkingRules.breakMinutes(
-      isForeignEmployee: _isForeignEmployee,
-      workMinutes: calculateWorkMinutes(c),
-      actualMinutes: morning + afternoon + evening,
-      status: c.status,
-    );
+    final breakTotal = _calculateBreakMinutes(c);
 
     return SizedBox(
       height: 42,
